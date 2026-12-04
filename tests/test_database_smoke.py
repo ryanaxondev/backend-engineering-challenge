@@ -3,7 +3,7 @@
 from app.db import connect
 
 
-def test_database_seeds_and_quota_constraints():
+def test_database_seeds_and_quota_constraints(reset_data):
     with connect() as db:
         company_count = db.execute("SELECT COUNT(*) AS n FROM companies").fetchone()["n"]
         quota = db.execute("SELECT quota_limit, used_count FROM quota_accounts WHERE company_id = %s", ("company-alpha",)).fetchone()

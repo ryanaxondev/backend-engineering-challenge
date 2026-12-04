@@ -6,6 +6,7 @@ production authentication. Identity headers take precedence over JSON fields.
 
 import json
 import logging
+from uuid import UUID
 
 from fastapi import FastAPI, Header, Query, Request
 from fastapi.concurrency import run_in_threadpool
@@ -50,7 +51,18 @@ def read_quote(
     user_id = required_header(x_user_id, "x-user-id")
     if company_id is None or not company_id.strip():
         raise ApiError(400, "MISSING_COMPANY", "companyId is required")
-    return get_quote(user_id=user_id, company_id=company_id, quote_id=quote_id)
+    try:
+        parsed_id = UUID(quote_id)
+        if str(parsed_id) != quote_id.lower():
+            raise ValueError("Expected canonical UUID")
+    except ValueError:
+        raise ApiError(400, "INVALID_QUOTE_ID", "quote ID must be a UUID") from None
+    return get_quote(user_id=user_id, company_id=company_id, quote_id=str(parsed_id))
+
+
+def reject_non_json_constant(value: str):
+    """JSON does not permit NaN or Infinity."""
+    raise ValueError(f"Invalid JSON constant: {value}")
 
 
 @app.post("/api/quotes")
@@ -69,10 +81,10 @@ async def submit_quote(
             raise ApiError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 16 KiB")
         chunks.append(chunk)
     try:
-        data = json.loads(b"".join(chunks))
+        data = json.loads(b"".join(chunks), parse_constant=reject_non_json_constant)
         if not isinstance(data, dict):
             raise ValueError("Expected object")
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         raise ApiError(400, "INVALID_JSON", "Expected a JSON object") from None
 
     # Trusted user and key are distinct arguments: JSON cannot override them.

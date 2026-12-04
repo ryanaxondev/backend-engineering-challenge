@@ -14,7 +14,9 @@
 - [ ] `python -m pytest -q tests/test_smoke.py`
 - [ ] `python -m pytest -q tests/test_database_smoke.py`
 - [ ] `python -m pytest -q tests/test_acceptance.py`
+- [ ] `python -m pytest -q` (includes original and candidate-added tests)
 - [ ] At least two original meaningful automated tests added
+- [ ] Original acceptance tests not weakened, removed, or skipped
 
 **Failures / known limitations:**
 

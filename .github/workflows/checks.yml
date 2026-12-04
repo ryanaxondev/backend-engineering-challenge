@@ -6,9 +6,13 @@ on:
   pull_request:
     branches: [python-fastapi]
 
+permissions:
+  contents: read
+
 jobs:
   smoke:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -17,9 +21,11 @@ jobs:
       - run: python -m pip install -e ".[test]"
       - run: python -m compileall -q app scripts tests
       - run: python -m pytest -q tests/test_smoke.py
+      - run: python -m pytest --collect-only -q tests/test_acceptance.py
 
   fixture:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     services:
       postgres:
         image: postgres:16-alpine
@@ -48,6 +54,7 @@ jobs:
   acceptance:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     services:
       postgres:
         image: postgres:16-alpine
@@ -71,4 +78,4 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -e ".[test]"
       - run: python -m scripts.reset_db
-      - run: python -m pytest -q tests/test_acceptance.py
+      - run: python -m pytest -q

@@ -5,7 +5,6 @@ Never run against a production or shared database.
 """
 
 import asyncio
-from pathlib import Path
 
 import httpx
 import pytest
@@ -14,23 +13,9 @@ from httpx import ASGITransport
 from app.db import connect
 from app.main import app
 
-ROOT = Path(__file__).resolve().parents[1]
 ALPHA_QUOTE = "11111111-1111-4111-8111-111111111111"
 BETA_QUOTE = "22222222-2222-4222-8222-222222222222"
-pytestmark = pytest.mark.anyio
-
-
-@pytest.fixture(scope="session")
-def anyio_backend():
-    return "asyncio"
-
-
-@pytest.fixture(autouse=True)
-def reset_data():
-    """Independent disposable database state for every test."""
-    with connect(autocommit=True) as db:
-        db.execute((ROOT / "db" / "schema.sql").read_text(encoding="utf-8"))
-        db.execute((ROOT / "db" / "seed.sql").read_text(encoding="utf-8"))
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("reset_data")]
 
 
 def sql(statement: str, params: tuple = ()):
@@ -289,3 +274,99 @@ async def test_insert_failure_rolls_back_reserved_quota():
         with connect(autocommit=True) as db:
             db.execute("DROP TRIGGER IF EXISTS challenge_test_fail_insert ON quotes")
             db.execute("DROP FUNCTION IF EXISTS challenge_test_reject_insert()")
+
+
+async def test_missing_fields_and_invalid_company_type_leave_state_unchanged():
+    valid = {"companyId": "company-alpha", "rfqId": "rfq-valid", "amountMinor": 1200}
+    invalid = [{k: v for k, v in valid.items() if k != field} for field in valid]
+    invalid += [{**valid, "companyId": 123}, {**valid, "companyId": None}]
+    for index, payload in enumerate(invalid):
+        status, _ = await request(
+            "POST", "/api/quotes",
+            headers={"x-user-id": "alice", "Idempotency-Key": f"missing-{index}"},
+            json=payload,
+        )
+        assert status == 400, payload
+    assert sql("SELECT used_count FROM quota_accounts WHERE company_id='company-alpha'")[0]["used_count"] == 1
+    assert sql("SELECT COUNT(*) AS n FROM quotes WHERE company_id='company-alpha'")[0]["n"] == 1
+
+
+async def test_maximum_safe_integer_round_trips_exactly():
+    amount = 2**53 - 1
+    status, created = await post_quote(key="safe-max", amount_minor=amount)
+    assert status == 201
+    assert type(created["amountMinor"]) is int and created["amountMinor"] == amount
+    status, fetched = await get_quote(created["id"])
+    assert status == 200 and fetched == created
+
+
+async def test_changed_rfq_id_conflicts_even_with_available_quota():
+    with connect() as db:
+        db.execute("UPDATE quota_accounts SET quota_limit=3 WHERE company_id='company-alpha'")
+    first, _ = await post_quote(key="changed-rfq", rfq_id="rfq-original")
+    second, _ = await post_quote(key="changed-rfq", rfq_id="rfq-changed")
+    assert (first, second) == (201, 409)
+    assert sql("SELECT used_count FROM quota_accounts WHERE company_id='company-alpha'")[0]["used_count"] == 2
+    assert sql("SELECT COUNT(*) AS n FROM quotes WHERE company_id='company-alpha'")[0]["n"] == 2
+
+
+async def test_body_role_and_user_claims_do_not_elevate_viewer():
+    status, body = await post_quote(
+        user_id="viewer", key="forged-role",
+        body_extras={"userId": "alice", "createdBy": "alice", "role": "submitter"},
+    )
+    assert status == 403
+    assert body.get("id") is None
+    assert sql("SELECT used_count FROM quota_accounts WHERE company_id='company-alpha'")[0]["used_count"] == 1
+
+
+async def test_concurrent_different_payloads_with_same_key_conflict():
+    with connect() as db:
+        db.execute("UPDATE quota_accounts SET quota_limit=3 WHERE company_id='company-alpha'")
+    results = await asyncio.gather(
+        post_quote(key="mixed-race", amount_minor=1200),
+        post_quote(key="mixed-race", amount_minor=1300),
+    )
+    assert sorted(status for status, _ in results) == [201, 409]
+    winner = next(body for status, body in results if status == 201)
+    status, replay = await post_quote(key="mixed-race", amount_minor=winner["amountMinor"])
+    assert status == 200 and replay == winner
+    assert sql("SELECT used_count FROM quota_accounts WHERE company_id='company-alpha'")[0]["used_count"] == 2
+    assert sql("SELECT COUNT(*) AS n FROM quotes WHERE company_id='company-alpha'")[0]["n"] == 2
+
+
+async def test_quota_update_failure_cannot_leave_orphan_quote_and_retry_can_succeed():
+    # Complement the existing insert-failure test; either operation may happen first.
+    with connect(autocommit=True) as db:
+        db.execute("""
+            CREATE OR REPLACE FUNCTION challenge_test_reject_quota() RETURNS trigger AS $$
+            BEGIN
+              IF NEW.company_id = 'company-alpha' AND NEW.used_count > OLD.used_count THEN
+                RAISE EXCEPTION 'injected quota update failure';
+              END IF;
+              RETURN NEW;
+            END;
+            $$ LANGUAGE plpgsql
+        """)
+        db.execute("""
+            CREATE TRIGGER challenge_test_fail_quota
+            BEFORE UPDATE ON quota_accounts FOR EACH ROW
+            EXECUTE FUNCTION challenge_test_reject_quota()
+        """)
+    try:
+        status, body = await post_quote(key="quota-failure-retry")
+        assert status == 500
+        assert body["error"] == "INTERNAL_ERROR"
+        assert "injected quota update failure" not in str(body)
+        assert sql("SELECT used_count FROM quota_accounts WHERE company_id='company-alpha'")[0]["used_count"] == 1
+        assert sql("SELECT COUNT(*) AS n FROM quotes WHERE company_id='company-alpha'")[0]["n"] == 1
+    finally:
+        with connect(autocommit=True) as db:
+            db.execute("DROP TRIGGER IF EXISTS challenge_test_fail_quota ON quota_accounts")
+            db.execute("DROP FUNCTION IF EXISTS challenge_test_reject_quota()")
+    status, created = await post_quote(key="quota-failure-retry")
+    assert status == 201
+    assert sql("SELECT used_count FROM quota_accounts WHERE company_id='company-alpha'")[0]["used_count"] == 2
+    assert sql("SELECT COUNT(*) AS n FROM quotes WHERE company_id='company-alpha'")[0]["n"] == 2
+    status, replay = await post_quote(key="quota-failure-retry")
+    assert status == 200 and replay == created

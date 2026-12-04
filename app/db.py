@@ -19,4 +19,6 @@ def connect(*, autocommit: bool = False) -> psycopg.Connection:
         os.environ.get("DATABASE_URL", DEFAULT_DSN),
         row_factory=dict_row,
         autocommit=autocommit,
+        connect_timeout=5,
+        options="-c statement_timeout=15000 -c lock_timeout=10000",
     )

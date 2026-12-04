@@ -11,8 +11,8 @@ This is a deliberately demanding but bounded assessment of **multi-company autho
 ## Your deliverables — within 90 minutes total
 
 1. Implement `get_quote` and `create_quote` in [`app/quotes.py`](app/quotes.py). They intentionally return `501 NOT_IMPLEMENTED` in the starter.
-2. Make as many of the existing **26 acceptance tests** pass as reasonably possible within the timebox. They are the public minimum observable contract, not the only cases that may be discussed.
-3. Add **at least two meaningful automated tests** of your own, ideally one involving authorization/validation and one involving a failure or concurrency edge.
+2. Make as many of the existing **32 acceptance tests** pass as reasonably possible within the timebox. They are the public minimum observable contract, not the only cases that may be discussed.
+3. Add **at least two meaningful automated tests** of your own in `tests/test_*.py`, ideally one involving authorization/validation and one involving a failure or concurrency edge. Tests needing seed data can request `reset_data`. Do not edit, disable, skip, weaken, or replace supplied contract tests. Reviewers may rerun the original suite independently of your changes.
 4. Add `IMPLEMENTATION_NOTES.md` (roughly **150–250 words**) covering your approach to authorization, concurrency, idempotency, transaction rollback, test results, AI tools used, and known limitations.
 5. Open a GitHub **Pull Request to this repository's `python-fastapi` branch**. State your actual elapsed time and unfinished requirements. Partial work submitted at the time limit is preferable to overtime.
 
@@ -55,7 +55,7 @@ Rules:
 | Authorized read | `200` |
 | Missing / unknown demo user | `401` |
 | Known user not a member of selected company | `403` |
-| Missing company context | `400` |
+| Missing/blank company context or malformed quote UUID | `400` |
 | Quote absent **within an authorized company context** | `404` |
 
 Example `200` response:
@@ -89,6 +89,7 @@ Required JSON body:
 
 - `companyId` and `rfqId` must be nonempty strings containing a non-whitespace character.
 - `amountMinor` must represent a **non-negative, safe integer** between **0 and 9007199254740991** inclusive; reject negative/fractional, string, `null`, boolean, and unsafe numeric values with `400`. In Python, remember that `bool` is a subclass of `int` and must **not** be accepted as a price. Minor units are integers; do not use floating-point currency amounts.
+- Malformed JSON (including non-standard NaN/Infinity constants) is rejected with `400`; request bodies over 16 KiB receive `413`. The starter HTTP layer handles these checks.
 - JSON fields such as `userId`, `createdBy`, `role`, or `idempotencyKey` must **never** override trusted identity/key headers.
 
 **Authorization**
@@ -100,7 +101,7 @@ Required JSON body:
 **Quota and transaction consistency**
 
 - Every **new successful** quote consumes **exactly one** remaining unit in its own company quota account.
-- Quota reservation and quote insertion must be **atomic**. If the quote insert fails, `used_count` must **not** remain incremented.
+- Quota reservation and quote insertion must be **atomic**. If either database operation fails, neither a quota debit nor an orphan quote may remain committed.
 - For two or more **distinct concurrent** submissions for the last unit, **exactly one** must return `201`; the other requests must return `409`.
 - Your approach must work across **multiple app instances**. An in-process lock, UI disabling, or an unprotected read-then-write is insufficient. A row lock, conditional atomic update, serializable transactions with safe retries, or another demonstrably safe database-backed solution is acceptable.
 
@@ -109,6 +110,7 @@ Required JSON body:
 - The logical request key is **(`companyId`, `Idempotency-Key`)** (company-scoped, not global).
 - The first successful submission returns `201` with a newly created quote.
 - A replay with the same company, key, and payload returns `200` with the **same quote**, and **no additional quota debit**, even after quota is exhausted.
+- A failed submission must not reserve a key permanently; a retry may succeed after the failure is resolved. Seeded historical fixture keys (`seed-alpha`, `seed-beta`) are not included in replay assessment because their fingerprints are placeholders.
 - Reusing the same key/company with a changed `rfqId` or `amountMinor` returns `409`.
 - **Simultaneous identical requests with the same key** yield one `201` and `200` for the other authorized replays; only one quote and one quota debit are recorded.
 - The same key can be used independently in another company.
@@ -147,7 +149,7 @@ source .venv/bin/activate  # Windows: .venv\Scripts\activate
 python -m pip install -e ".[test]"
 
 # 4. Start disposable PostgreSQL
-docker compose up -d
+docker compose up -d --wait
 
 # 5. Reset the exercise's demo data
 cp .env.example .env
@@ -157,7 +159,7 @@ python -m scripts.reset_db
 uvicorn app.main:app --reload
 ```
 
-The API listens at `http://127.0.0.1:8000` by default. In another terminal:
+The API listens at `http://127.0.0.1:8000` by default. Starting the API server manually is optional for automated tests. In another terminal (with the same virtual environment active):
 
 ```bash
 python -m compileall -q app scripts tests
@@ -167,7 +169,7 @@ python -m pytest -q tests/test_acceptance.py  # EXPECTED TO FAIL until implement
 python -m pytest -q                       # After implementation
 ```
 
-**Important:** `python -m scripts.reset_db` and the acceptance suite **erase and reseed** the database pointed to by `DATABASE_URL`. Only use a local, disposable test database. One acceptance test injects a temporary PostgreSQL trigger to test rollback; it removes the trigger afterward.
+**Important:** `python -m scripts.reset_db` and the acceptance suite **erase and reseed** the database pointed to by `DATABASE_URL`. Only use a local, disposable test database. Two acceptance tests inject temporary PostgreSQL triggers to verify rollback on failures at either database write; each removes its trigger afterward. Tests using `reset_data` have independent seed state. Do not run these database tests in parallel across separate pytest workers against the same database.
 
 Manual calls:
 
@@ -187,8 +189,8 @@ curl -i http://127.0.0.1:8000/api/quotes \
 
 ## Submission: Fork and PR to **`python-fastapi`**
 
-1. Fork this public repository into your own GitHub account.
-2. **Check out the `python-fastapi` branch** of your fork; create your work branch from it, e.g. `submission/python-your-handle`. Do **not** start from `main` (JavaScript variant).
+1. Fork this public repository into your own GitHub account. On the fork creation screen, **uncheck “Copy the main branch only”** so the Python branch is included. If you already have a main-only fork, fetch `python-fastapi` from the upstream repository and start your branch from that commit.
+2. Clone your fork (`git clone --branch python-fastapi https://github.com/YOUR-USERNAME/backend-engineering-challenge.git`), then create your work branch with `git switch -c submission/python-your-handle`. Do **not** start from `main` (JavaScript variant).
 3. Work for **no more than 90 minutes total**, including reading, setup, testing and writing notes.
 4. Add `IMPLEMENTATION_NOTES.md` (aim for 150–250 words) with your approach and results.
 5. Push your work to your fork, then create a **Pull Request into `ryanaxondev/backend-engineering-challenge` → `python-fastapi`**, **not into `main`**. Confirm the base branch shown in GitHub before submitting.
@@ -224,10 +226,11 @@ scripts/
   reset_db.py                Initialize/reseed disposable database
 tests/
   test_smoke.py              Starter tests that pass without DB
+  conftest.py                Shared opt-in reset_data / AnyIO fixtures
   test_database_smoke.py     Verifies fixture setup with DB
-  test_acceptance.py         26 acceptance tests (red until implementation)
+  test_acceptance.py         32 acceptance tests (red until implementation)
 .github/
-  workflows/checks.yml       Smoke + DB fixtures on Python branch, acceptance on PRs
+  workflows/checks.yml       Smoke + DB fixtures on Python branch, all tests on PRs
   pull_request_template.md   Handover checklist
 pyproject.toml               Python dependencies and pytest setup
 docker-compose.yml           Local PostgreSQL only
@@ -235,4 +238,4 @@ docker-compose.yml           Local PostgreSQL only
 
 ### Fairness and scope
 
-Both language variants use the **same 90-minute cap, same scenario, and equivalent core test expectations**. Code style and exact library APIs may differ by language; the goal is correctness, explainability, and ownership, not syntax memorization. A correct partial solution with documented trade-offs is better than extended work beyond the time limit.
+Both language variants use the **same 90-minute cap, same scenario, and equivalent core engineering requirements**. This Python branch has additional explicit edge-case checks of those same requirements. The time limit is honor-based; reviewers evaluate the submitted work and declared elapsed time. Code style and exact library APIs may differ by language; the goal is correctness, explainability, and ownership, not syntax memorization. A correct partial solution with documented trade-offs is better than extended work beyond the time limit.
