@@ -1,48 +1,68 @@
-# Backend Engineering Challenge
+# Backend Engineering Challenge — 90-Minute Assessment
 
-A small, practical assessment of **API authorization, data integrity under concurrency, and idempotent writes**.
+> **STRICT TIME LIMIT: 90 MINUTES MAXIMUM.** Your 90 minutes include reading this brief, setup, implementation, automated tests, and handover notes. Stop when the limit is reached, even if the solution is incomplete. Submit your current work with honest limitations; **do not continue beyond 90 minutes**. There is no bonus for extra time.
 
-This repository is a **starter**, not a finished solution. Two functions in `src/quotes.js` deliberately return `501 NOT_IMPLEMENTED`. Your task is to implement them while keeping the API contract below.
+A focused, deliberately demanding backend exercise evaluating **tenant authorization, transactional consistency, race conditions, and idempotent API writes**. It is designed to assess engineering judgment when using modern development tools, including AI coding assistants — **not memorization of syntax**.
 
-## Timebox and expectations
+This repository is a **starter**, not a solution. Two functions in [`src/quotes.js`](src/quotes.js) deliberately return `501 NOT_IMPLEMENTED`.
 
-- **Suggested effort:** 90–120 minutes. Prioritize correctness over completeness or polishing.
-- **Stack:** Node.js 22+, JavaScript (ES modules), PostgreSQL 16, built-in Node.js test runner. A small dependency (`pg`) is provided.
-- **No frontend, authentication provider, external API, or deployment is required.**
-- You may use AI development tools. Be prepared to **explain, modify, and defend** the submitted code in a follow-up review.
-- This is a fictional exercise: no real customer data or reusable product features are requested.
+## Your deliverables
 
-## Scenario
+Within **90 minutes maximum**, submit:
 
-Two supplier companies share one backend. Their users can submit price quotes against RFQ references. Each company has a limited number of submissions available. The system must prevent cross-company data access, overspending the available quota, and duplicate submissions caused by retries.
+1. Working implementations of `getQuote` and `createQuote` in `src/quotes.js` (you may refactor supporting files if justified).
+2. Passing existing acceptance tests, to the extent you can achieve within the timebox.
+3. **At least two additional meaningful automated tests**, preferably one about authorization / validation and one about concurrency / failure handling.
+4. A brief `IMPLEMENTATION_NOTES.md` (aim for **150–250 words**) covering your concurrency approach, authorization decisions, idempotency strategy, tests, known limitations, and how AI tools were used.
+5. A GitHub Pull Request into this repository's `main` branch. Report actual time spent; if unfinished, submit a partial implementation rather than extending the clock.
 
-The included fixtures contain:
+**AI tools are explicitly allowed**, including ChatGPT, Cursor, Claude Code, and Codex. You must still understand and be able to explain and adapt your submitted code during a short follow-up review. We value a correct, testable smaller solution more than an impressive but unexplained rewrite.
 
-| User | Memberships | Allowed to submit? |
+**Provided environment:** Node.js 22+, JavaScript ES modules, PostgreSQL 16, built-in `node:test`, and the `pg` driver. No frontend, external AI API, production authentication, queues, Docker deployment, or application redesign is required.
+
+## Scenario and fixtures
+
+Two supplier companies share one PostgreSQL database and one backend. Users may submit price quotes for RFQ references. Each company has a quota for successful quote submissions. Users cannot access other companies' private quotes, exceed the company's quota, or create duplicates when requests are retried.
+
+| Demo identity (`x-user-id`) | Company membership | Role |
 | --- | --- | --- |
-| `alice` | Alpha | Yes |
-| `bob` | Beta | Yes |
-| `charlie` | Alpha and Beta | Yes, for the explicitly selected company |
-| `viewer` | Alpha | No (read-only) |
+| `alice` | Alpha | `submitter` |
+| `bob` | Beta | `submitter` |
+| `charlie` | Alpha and Beta | `submitter` in both |
+| `viewer` | Alpha | `viewer` (read-only) |
 
-Both companies start with a quota limit of **2**, an already-used count of **1**, and one seeded quote. Each therefore has **one remaining submission**.
+Companies are `company-alpha` and `company-beta`. Both begin with **quota limit = 2, used = 1, remaining = 1**, and one seeded quote each.
 
-### Authentication simplification (important)
+### Authentication is intentionally simulated
 
-Requests identify the demo user through the **`x-user-id` HTTP header**. This is a trusted **test fixture only**, not a secure production authentication design. Do not spend the assessment implementing login, JWT verification, or an identity provider. Your responsibility is to enforce **authorization** using the server-side memberships and company context.
+The HTTP header **`x-user-id` is a trusted identity fixture for this exercise only**. In a real product, an arbitrary client-controlled identity header would be insecure. **Do not implement login, JWT verification, or an identity provider.** Verify that the named demo user exists and check current memberships and roles in the **database on every request**. Never trust a user ID, role, or ownership claim in the JSON body.
 
-## Tasks
+## Required behavior (authoritative contract)
 
-Implement both functions in [`src/quotes.js`](src/quotes.js):
+### A. Read a quote
 
-### 1. `GET /api/quotes/:id?companyId=...`
+`GET /api/quotes/:id?companyId=company-alpha`
 
-- Require a known, authenticated demo user (`x-user-id`).
-- A user may view a quote only when they are a member of the explicitly selected company **and** the quote belongs to that company.
-- Being a member of two companies must not silently bypass the selected company context.
-- Return `200` with the quote on success, `401` for missing/unknown demo identity, `403` for missing company membership, or `404` when a quote does not exist **within an authorized company context**. Do not return another company's quote.
+- The requester must be a **known demo user**.
+- `companyId` identifies the **explicitly selected company context**; it is required.
+- Check that the requester **currently belongs** to that company. Both `viewer` and `submitter` may read that company's quotes.
+- Retrieve the quote only if its `company_id` equals the selected `companyId`. A user with membership in both companies **must not** use Beta context to read an Alpha quote.
+- The backend, not a UI control, must enforce this. Use parameterized SQL.
+- Return the JSON quote shape below. `amountMinor` is a JSON **number**, not a string, even though PostgreSQL `BIGINT` is read as a string by the default `pg` driver.
 
-Example successful response:
+Status contract:
+
+| Situation | HTTP status |
+| --- | --- |
+| Known member reads a quote within the selected company | `200` |
+| Missing / unknown demo user | `401` |
+| Authenticated user is not a member of selected company | `403` |
+| Required company context missing | `400` |
+| Quote absent **from a company the user is authorized to access** | `404` |
+
+A quote owned by another company must **not** be returned merely because its UUID is known. Do not expose private quote details in errors.
+
+Sample `200` response:
 
 ```json
 {
@@ -53,10 +73,16 @@ Example successful response:
 }
 ```
 
-### 2. `POST /api/quotes`
+### B. Submit a quote
 
-- Use `x-user-id` to identify the demo user and `Idempotency-Key` to identify the logical request.
-- Accept the following JSON body:
+`POST /api/quotes`
+
+Required headers:
+
+- `x-user-id`: known demo identity
+- `Idempotency-Key`: a nonempty string identifying one logical submission
+
+Required JSON body:
 
 ```json
 {
@@ -66,63 +92,79 @@ Example successful response:
 }
 ```
 
-- Only users with the **`submitter`** membership role may create a quote for the specified company.
-- Reject malformed input with `400`. `amountMinor` is a non-negative **safe JavaScript integer**, and `companyId` / `rfqId` must be nonempty strings. Do not use floating-point currency amounts.
-- One successful new quote consumes **exactly one** available company quota unit.
-- When the last unit is claimed by concurrent, distinct requests, **exactly one** request must succeed; the other must receive `409`. Do not rely on an in-memory process lock.
-- Quote insertion and quota consumption must stay consistent even if a database operation fails.
-- The first successful submission returns `201` and a quote in the response shape shown above.
-- Repeating the **same request** with the **same idempotency key** returns `200` and the **same quote**, without another quota charge — including when the quota is now exhausted.
-- Reusing an idempotency key for the same company with a **different request payload** returns `409`.
-- A new submission with no remaining quota returns `409`.
-- Return `403` for forbidden company submission and `401` for unknown demo identity.
+**Input requirements:** `companyId` and `rfqId` must be strings containing at least one non-whitespace character. `amountMinor` must be a **non-negative, safe JavaScript integer** (`Number.isSafeInteger`, including zero). Reject invalid types, decimals, unsafe integers, or missing required values with `400`. Do not treat price as a floating-point major-currency amount. Extra client-supplied identity / authorization properties must **never** replace the trusted `x-user-id` or `Idempotency-Key` headers.
 
-The existing schema includes `quota_accounts`, `quotes`, `company_memberships`, and a uniqueness constraint on `(company_id, idempotency_key)`. You may improve the schema if needed, but explain the change and preserve the behavior above.
+**Authorization requirements:** Only a user with a **current `submitter` membership** in the requested company may create a quote. A `viewer` may read quotes but cannot submit or replay a write. Revoke a membership, and the next request must respect that revocation — even if it is a replay of a previously successful request.
 
-### 3. Tests and explanation
+**Quota and transaction requirements:**
 
-- Make the supplied **acceptance tests** pass; they intentionally fail with the starter implementation.
-- Add at least **one meaningful edge-case test** of your own.
-- Include a short `IMPLEMENTATION_NOTES.md` describing your design choices, how to run your solution, and any known limitations.
-- You do not need to implement event queues, outbound notifications, a frontend, or production authentication.
+- One successful **new** quote consumes **exactly one** available unit from the **same company's** quota account.
+- Quota reservation and quote insertion must be **atomic**. If inserting a quote fails, the used quota must **not** remain incremented.
+- Two or more **distinct concurrent** submissions for the last available unit must produce **exactly one** `201`; all others receive `409`. No quota overspend, orphan charge, or extra quote is allowed.
+- The solution must be valid with **multiple server instances**. An in-memory mutex, disabling a button, or an unprotected read-then-write is not sufficient. You may use a conditional `UPDATE`, a row lock, serializable transactions with appropriate retries, or another demonstrably safe database-backed approach.
 
-## Run locally
+**Idempotency requirements:**
 
-Requirements: **Node.js 22+**, npm, and **Docker Compose** (or an equivalent local PostgreSQL 16 instance).
+- The logical request key is **(`companyId`, `Idempotency-Key`)**. It is company-scoped, not globally scoped.
+- The **first** successful submission returns `201` with a newly created quote.
+- An **identical replay** of a successfully completed request returns `200` with the **same quote ID** and **no new quota charge**, even if quota is now exhausted.
+- The same key and company with a **changed** `rfqId` or `amountMinor` returns `409` (conflict), never a silently reused or new quote.
+- Multiple **simultaneous identical requests using the same key** yield **one** `201` and `200` for the other successful replays; only **one** quote and **one** quota debit may exist.
+- Reusing the same key in **another company** is independent and may create a different quote if authorized and quota is available.
+- **Check current authorization before returning an idempotent replay**. A revoked user or `viewer` must not bypass access checks by reusing a successful key. A currently authorized submitter in the same company may replay an identical company-scoped request.
+
+Status contract:
+
+| Situation | HTTP status |
+| --- | --- |
+| New authorized quote, quota available | `201` |
+| Identical authorized replay | `200` |
+| Missing / unknown demo identity | `401` |
+| Missing idempotency header / invalid JSON / invalid fields | `400` |
+| No current `submitter` permission | `403` |
+| Quota exhausted / changed payload with reused key | `409` |
+| Unexpected database error | `500` with safe generic response; no partial quota debit |
+
+The response on `201` and `200` uses the same quote shape as the GET example (with the new values). Errors follow the existing `{ "error": "...", "message": "..." }` convention. Do not return raw SQL errors or stack traces to clients.
+
+**Important operation order:** Validate the request and verify its current authorization, check if an authorized idempotent replay already exists, then attempt a new quota-backed insertion if necessary. A successful replay must work even when no quota remains. The exact SQL / locking sequence is your design decision, but it must remain race-safe.
+
+### C. Tests and explanation
+
+- Use the supplied acceptance suite as the **minimum observable contract**, not as the only behavior to handle. It covers authorization changes, cross-company boundaries, payload validation, concurrent duplicate and distinct requests, and database failure rollback.
+- Add **two meaningful tests of your own** (not simply a second health-check test); explain what failures they protect against.
+- Document which database operation enforces concurrency safety and where the transaction starts/commits/rolls back.
+- Explain your idempotency equality decision and why an unauthorized user cannot replay a past write.
+- Short, clear code is encouraged. You may reorganize the starter, but preserve public API behavior and local test commands.
+
+## Setup and local checks
+
+Prerequisites: Node.js **22+**, npm, and Docker Compose or a local PostgreSQL 16 server.
 
 ```bash
-# 1. Install dependencies
 npm install
 
-# 2. Start the local database
 docker compose up -d
 
-# 3. Prepare the development/test database
 cp .env.example .env
 npm run db:reset
-
-# 4. Start the API
 npm run dev
 ```
 
 The API listens at `http://localhost:3000` unless `PORT` is overridden.
 
-Open another terminal:
+In another terminal:
 
 ```bash
-# The starter health check should pass immediately:
-npm run test:smoke
-
-# These tests are EXPECTED TO FAIL until you implement src/quotes.js:
-npm run test:acceptance
-
-# After implementation, run both suites:
-npm test
+npm run check
+npm run test:smoke       # Expected PASS on untouched starter
+npm run test:acceptance  # Expected FAIL until you implement src/quotes.js
+npm test                 # Run both suites after implementation
 ```
 
-**Important:** `npm run db:reset` and the acceptance suite **erase and reseed** the database specified by `DATABASE_URL`. Use a disposable local database only. The test runner resets fixtures between cases; do not run the suite against a real database.
+**Database safety:** `npm run db:reset` and the acceptance suite **erase/reseed** data pointed to by `DATABASE_URL`. Use a disposable database ONLY. Do not connect this project to a production or shared database. The suite uses database-level failure injection for one rollback scenario; it restores its test trigger afterward.
 
-## Manual API examples
+Manual calls:
 
 ```bash
 curl -i http://localhost:3000/health
@@ -138,53 +180,54 @@ curl -i http://localhost:3000/api/quotes \
   -d '{"companyId":"company-alpha","rfqId":"rfq-101","amountMinor":1200}'
 ```
 
-For quick reference, see [`db/seed.sql`](db/seed.sql) for fixture IDs and [`tests/acceptance.test.js`](tests/acceptance.test.js) for publicly documented behavior.
+See [`db/seed.sql`](db/seed.sql) and [`tests/acceptance.test.js`](tests/acceptance.test.js) for fixtures and testable behavior.
 
-## How to submit on GitHub
+## Submission: Fork and Pull Request
 
-1. **Fork** this public repository to your own GitHub account.
-2. Clone your fork and create a feature branch, such as `submission/your-handle`.
-3. Implement the challenge and add `IMPLEMENTATION_NOTES.md`.
-4. Push your branch to your fork.
-5. Open a **Pull Request (PR)** from your fork's branch **into this repository's `main` branch**. (GitHub calls this a *Pull Request*, not a *Merge Request*.)
-6. Include a short PR description: approach, how to test, trade-offs, time spent, and any AI tools used.
+1. Fork `ryanaxondev/backend-engineering-challenge` into your GitHub account.
+2. Create a working branch in your fork, e.g. `submission/your-handle`.
+3. Implement and test within the **90-minute maximum total timebox**. Do not extend the clock to make tests pass. Prioritize correctness and tell us what remains.
+4. Add `IMPLEMENTATION_NOTES.md` (150–250 words recommended).
+5. Open a **Pull Request from your fork to this repository's `main` branch**. Fill out the supplied PR template, including actual elapsed time, test commands/results, AI-tool usage, and known limitations.
+6. Leave the PR open for review. **Do not merge it yourself.** Do not include secrets or real customer data.
 
-**Do not include secrets or real company data.** Please leave the PR open for review; do not merge it yourself. Maintainers may discuss small scenario variations during a follow-up code review.
+A concise follow-up discussion may include explaining or adjusting **one small scenario**. We do not request unpaid production work.
 
-## Evaluation criteria
+## Evaluation (100 points)
 
-| Area | Weight |
-| --- | ---: |
-| Tenant-safe authorization | 25% |
-| Correct concurrent quota handling | 25% |
-| Idempotent writes | 15% |
-| Readable, maintainable code | 15% |
-| Useful automated tests | 15% |
-| Clear engineering explanation | 5% |
+| Dimension | Weight | What we look for |
+| --- | ---: | --- |
+| Tenant separation and live role authorization | 25 | No cross-company leak; revoked/read-only users rejected |
+| Race-safe quota + transaction rollback | 25 | Correct under parallel requests and forced insert failure |
+| Correct concurrent idempotency | 20 | Replay before quota check; safe same-key races; changed payload conflict |
+| Test quality and coverage | 15 | Meaningful added tests; tests demonstrate invariants |
+| Maintainability and safety | 10 | Clear SQL/transactions, connection release, small focused code |
+| Engineering explanation and ownership | 5 | Clear limits, trade-offs, and AI-use disclosure |
 
-**Critical requirements:** A submission that exposes another company's quote or permits quota overspending cannot pass solely on code style or test quantity.
+**Non-negotiable:** A cross-company data leak, permission bypass, or quota overspend is a serious correctness failure regardless of the total score.
 
 ## Repository map
 
 ```text
 src/
-  app.js                 Minimal HTTP routing and error handling
-  db.js                  PostgreSQL connection pool
-  errors.js              HTTP error type
-  index.js               Local server entry point
-  quotes.js              YOUR IMPLEMENTATION GOES HERE
+  app.js                       HTTP routing / error responses
+  db.js                        PostgreSQL connection pool
+  errors.js                    HttpError class
+  index.js                     Local server
+  quotes.js                    YOUR IMPLEMENTATION (two functions)
 db/
-  schema.sql             Database structure
-  seed.sql               Disposable test fixtures
+  schema.sql                   Tables, constraints, indexes
+  seed.sql                     Disposable test data
 scripts/
-  reset-db.js            Recreate fixtures in the selected database
+  reset-db.js                  Prepare a disposable database
 tests/
-  smoke.test.js          Passing starter check
-  acceptance.test.js     Contract tests (red until implementation)
-.github/workflows/
-  checks.yml             Smoke on main; acceptance tests on PRs
+  smoke.test.js                Passing starter health test
+  acceptance.test.js           Intentionally failing until implementation
+.github/
+  workflows/checks.yml         CI: smoke on main, acceptance on PRs
+  pull_request_template.md     Submission checklist
 ```
 
-## Notes on fairness and scope
+### Fairness and scope
 
-This exercise evaluates **fundamental backend reasoning**, not expertise in a particular framework. The starter uses plain JavaScript to keep setup minimal. Alternative correct PostgreSQL concurrency patterns are welcome as long as they remain safe and are supported by tests. A partial solution with documented trade-offs is better than an unexplained, oversized implementation.
+Everyone receives the same public baseline and the same **90-minute maximum**. We evaluate outcomes and reasoning, not typing speed or memorized syntax. The task is intentionally challenging; **partial work submitted on time with precise notes is preferable to overtime**. The starter's demo identity header is *not* production authentication. Any reasonable PostgreSQL solution is welcome if it satisfies the contract and is explainable.
