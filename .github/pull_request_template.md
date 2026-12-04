@@ -1,30 +1,31 @@
-## Backend Challenge — Submission
+## Python Backend Engineering Challenge — Submission
 
-**Time limit: 90 minutes maximum, including setup, code, tests, and notes.**
+**Strict time limit: 90 minutes maximum total (read/setup/code/test/notes).**
 
-**Time actually spent:** ___ minutes (must be <= 90)
+**Actual elapsed time:** ___ minutes (must be <= 90)
 
-### What I implemented
+### Implementation summary
 
-<!-- Summary of working behavior, and any incomplete requirements. -->
+<!-- Describe completed behavior and unfinished requirements. -->
 
-### How I tested it
+### Tests run and results
 
-- [ ] `npm run check`
-- [ ] `npm run test:smoke`
-- [ ] `npm run test:acceptance`
-- [ ] Added at least 2 meaningful tests
+- [ ] `python -m compileall -q app scripts tests`
+- [ ] `python -m pytest -q tests/test_smoke.py`
+- [ ] `python -m pytest -q tests/test_database_smoke.py`
+- [ ] `python -m pytest -q tests/test_acceptance.py`
+- [ ] At least two original meaningful automated tests added
 
-**Actual test results / failing tests:**
+**Failures / known limitations:**
 
-### Design and limitations
+### Design decisions
 
-<!-- Link to IMPLEMENTATION_NOTES.md. Mention current authorization, concurrency control, transaction rollback, idempotency. -->
+<!-- Explain live authorization, database concurrency mechanism, rollback, idempotency. Reference IMPLEMENTATION_NOTES.md. -->
 
 ### AI tools used
 
-<!-- Name tools used and what they helped with. AI use is permitted. -->
+<!-- Name tools and explain what they helped with. Allowed, but own the result. -->
 
-### Known issues or unfinished items
+### Remaining work
 
-<!-- Submit partial work at 90 minutes instead of extending the time. -->
+<!-- Submit partial work at 90 minutes. Do not extend the clock. -->

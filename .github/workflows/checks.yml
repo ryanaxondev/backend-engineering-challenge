@@ -1,22 +1,49 @@
-name: Backend challenge checks
+name: Python backend challenge checks
 
 on:
   push:
-    branches: [main]
+    branches: [python-fastapi]
   pull_request:
-    branches: [main]
+    branches: [python-fastapi]
 
 jobs:
   smoke:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-python@v5
         with:
-          node-version: '22'
-      - run: npm install --no-audit --no-fund
-      - run: npm run check
-      - run: npm run test:smoke
+          python-version: '3.12'
+      - run: python -m pip install -e ".[test]"
+      - run: python -m compileall -q app scripts tests
+      - run: python -m pytest -q tests/test_smoke.py
+
+  fixture:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: challenge
+          POSTGRES_USER: challenge
+          POSTGRES_PASSWORD: challenge
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U challenge -d challenge"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://challenge:challenge@localhost:5432/challenge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e ".[test]"
+      - run: python -m scripts.reset_db
+      - run: python -m pytest -q tests/test_database_smoke.py
 
   acceptance:
     if: github.event_name == 'pull_request'
@@ -36,12 +63,12 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      DATABASE_URL: postgres://challenge:challenge@localhost:5432/challenge
+      DATABASE_URL: postgresql://challenge:challenge@localhost:5432/challenge
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-python@v5
         with:
-          node-version: '22'
-      - run: npm install --no-audit --no-fund
-      - run: npm run db:reset
-      - run: npm run test:acceptance
+          python-version: '3.12'
+      - run: python -m pip install -e ".[test]"
+      - run: python -m scripts.reset_db
+      - run: python -m pytest -q tests/test_acceptance.py
