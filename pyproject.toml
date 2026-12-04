@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "90-minute backend assessment — Python/FastAPI/PostgreSQL"
 requires-python = ">=3.11"
 dependencies = [
-  "fastapi>=0.115,<1.0",
+  "fastapi==0.115.12",
   "uvicorn>=0.30,<1.0",
   "psycopg[binary]>=3.2,<4.0",
   "python-dotenv>=1.0,<2.0",
